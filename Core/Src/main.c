@@ -194,13 +194,11 @@ int main(void)
    * Started here at 0% duty. vR2DLogicTask is the sole controller of
    * the compare register (__HAL_TIM_SET_COMPARE) and auto-reload.
    */
-  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-
-  /* MPU-6050 boot initialisation (blocking I2C writes – must be before RTOS). */
-  MPU6050_Init();
+  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_2);
 
   /* ADC DMA continuous scan: APPS1, APPS2, brake pressure → adc_dma_buffer. */
   HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_dma_buffer, 3);
+  HAL_GPIO_WritePin(PWR_ON_GPIO_Port, PWR_ON_Pin, SET);
 
   /* ==========================================================================
    * 4. START SCHEDULER (never returns)
@@ -300,7 +298,7 @@ static void MX_ADC1_Init(void)
 
   /** Configure Regular Channel
   */
-  sConfig.Channel = ADC_CHANNEL_2;
+  sConfig.Channel = ADC_CHANNEL_3;
   sConfig.Rank = ADC_REGULAR_RANK_1;
   sConfig.SamplingTime = ADC_SAMPLETIME_55CYCLES_5;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
@@ -310,7 +308,7 @@ static void MX_ADC1_Init(void)
 
   /** Configure Regular Channel
   */
-  sConfig.Channel = ADC_CHANNEL_3;
+  sConfig.Channel = ADC_CHANNEL_2;
   sConfig.Rank = ADC_REGULAR_RANK_2;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
@@ -319,7 +317,7 @@ static void MX_ADC1_Init(void)
 
   /** Configure Regular Channel
   */
-  sConfig.Channel = ADC_CHANNEL_4;
+  sConfig.Channel = ADC_CHANNEL_1;
   sConfig.Rank = ADC_REGULAR_RANK_3;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
@@ -535,10 +533,10 @@ static void MX_TIM3_Init(void)
     Error_Handler();
   }
   sConfigOC.OCMode = TIM_OCMODE_PWM1;
-  sConfigOC.Pulse = 0;
+  sConfigOC.Pulse = 500;
   sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
   sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
-  if (HAL_TIM_PWM_ConfigChannel(&htim3, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  if (HAL_TIM_PWM_ConfigChannel(&htim3, &sConfigOC, TIM_CHANNEL_2) != HAL_OK)
   {
     Error_Handler();
   }
@@ -576,8 +574,8 @@ static void MX_DMA_Init(void)
 static void MX_GPIO_Init(void)
 {
   GPIO_InitTypeDef GPIO_InitStruct = {0};
-/* USER CODE BEGIN MX_GPIO_Init_1 */
-/* USER CODE END MX_GPIO_Init_1 */
+  /* USER CODE BEGIN MX_GPIO_Init_1 */
+  /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOC_CLK_ENABLE();
@@ -586,27 +584,20 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(CAN_HEART_LED_GPIO_Port, CAN_HEART_LED_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOC, CAN_HEART_LED_Pin|PWR_ON_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(FAULT_LED_GPIO_Port, FAULT_LED_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(SPEAKER_SDZ_GPIO_Port, SPEAKER_SDZ_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, BRAKE_LIGHT_Pin|DRIVE_ENABLE_Pin|FAN_BATTERY_Pin|FAN_MOTOR_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, FAN_BATTERY_Pin|FAN_MOTOR_Pin|BRAKE_LIGHT_Pin|DRIVE_ENABLE_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pin : CAN_HEART_LED_Pin */
-  GPIO_InitStruct.Pin = CAN_HEART_LED_Pin;
+  /*Configure GPIO pins : CAN_HEART_LED_Pin PWR_ON_Pin */
+  GPIO_InitStruct.Pin = CAN_HEART_LED_Pin|PWR_ON_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(CAN_HEART_LED_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : FAULT_LED_Pin */
-  GPIO_InitStruct.Pin = FAULT_LED_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(FAULT_LED_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
   /*Configure GPIO pin : IMD_OKHS_Pin */
   GPIO_InitStruct.Pin = IMD_OKHS_Pin;
@@ -614,12 +605,25 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(IMD_OKHS_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : BRAKE_LIGHT_Pin DRIVE_ENABLE_Pin FAN_BATTERY_Pin FAN_MOTOR_Pin */
-  GPIO_InitStruct.Pin = BRAKE_LIGHT_Pin|DRIVE_ENABLE_Pin|FAN_BATTERY_Pin|FAN_MOTOR_Pin;
+  /*Configure GPIO pin : SPEAKER_SDZ_Pin */
+  GPIO_InitStruct.Pin = SPEAKER_SDZ_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(SPEAKER_SDZ_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : FAN_BATTERY_Pin FAN_MOTOR_Pin BRAKE_LIGHT_Pin DRIVE_ENABLE_Pin */
+  GPIO_InitStruct.Pin = FAN_BATTERY_Pin|FAN_MOTOR_Pin|BRAKE_LIGHT_Pin|DRIVE_ENABLE_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : SDC_SENSE_Pin */
+  GPIO_InitStruct.Pin = SDC_SENSE_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(SDC_SENSE_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : RTD_BUTTON_Pin */
   GPIO_InitStruct.Pin = RTD_BUTTON_Pin;
@@ -627,14 +631,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
   HAL_GPIO_Init(RTD_BUTTON_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : SDC_SENSE_Pin */
-  GPIO_InitStruct.Pin = SDC_SENSE_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
-  HAL_GPIO_Init(SDC_SENSE_GPIO_Port, &GPIO_InitStruct);
-
-/* USER CODE BEGIN MX_GPIO_Init_2 */
-/* USER CODE END MX_GPIO_Init_2 */
+  /* USER CODE BEGIN MX_GPIO_Init_2 */
+  /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
@@ -733,7 +731,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   /* USER CODE BEGIN Callback 0 */
 
   /* USER CODE END Callback 0 */
-  if (htim->Instance == TIM1) {
+  if (htim->Instance == TIM1)
+  {
     HAL_IncTick();
   }
   /* USER CODE BEGIN Callback 1 */
@@ -752,8 +751,7 @@ void Error_Handler(void)
   while (1) {}
   /* USER CODE END Error_Handler_Debug */
 }
-
-#ifdef  USE_FULL_ASSERT
+#ifdef USE_FULL_ASSERT
 /**
   * @brief  Reports the name of the source file and the source line number
   *         where the assert_param error has occurred.

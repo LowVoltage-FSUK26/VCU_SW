@@ -74,35 +74,74 @@
 volatile VcuSensorData_t vcu_data = {0};
 
 /* ============================================================================
- * HARDWARE INITIALISATION
+ * PRIVATE I2C / IMU HELPERS
  * ========================================================================= */
 
 /**
- * @brief  Configure MPU-6050 over I2C (blocking; called once at boot).
- *
- * Sequence (from MPU-6050 product specification rev 3.4):
- *   1. Clear PWR_MGMT_1 to exit sleep mode.
- *   2. Set SMPLRT_DIV = 7 → sample rate = 1 kHz / (1+7) = 125 Hz.
- *   3. Set ACCEL_CONFIG → ±2g range (max sensitivity = 16 384 LSB/g).
+ * @brief  Full I2C peripheral reset: DeInit (cycles the clock, kills BUSY
+ *         flag, tears down DMA) then Init (rebuilds DMA linkage, re-enables
+ *         EV/ER interrupts).  Must only be called from a task context because
+ *         it uses vTaskDelay to let the bus settle.
  */
-void MPU6050_Init(void)
+static void I2C_BusRecovery(void)
+{
+    HAL_I2C_DeInit(&hi2c1);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    HAL_I2C_Init(&hi2c1);
+}
+
+/**
+ * @brief  Attempt to configure MPU-6050 over blocking I2C writes.
+ *
+ * The I2C EV/ER interrupts are temporarily disabled around the blocking
+ * writes to prevent the ISR and the polling loop from both handling the
+ * same NACK simultaneously (an STM32F103 errata-class issue that leaves
+ * the peripheral in a corrupted state).
+ *
+ * If any write fails the bus is recovered before returning so the caller
+ * always gets a clean I2C state regardless of outcome.
+ *
+ * @return 1 if MPU responded and was configured, 0 if absent or faulted.
+ */
+static uint8_t MPU6050_TryInit(void)
 {
     uint8_t data;
+    HAL_StatusTypeDef status;
 
-    /* Step 1: Wake up device (default power-on state is sleep). */
-    data = 0x00;
-    HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_REG_PWR_MGMT_1,
-                      I2C_MEMADD_SIZE_8BIT, &data, 1, 100);
+    /* Suppress I2C EV/ER ISRs so the blocking HAL driver is the sole
+     * handler; without this, both the ISR and the polling loop attempt
+     * to resolve the same NACK, corrupting the HAL state machine.       */
+    HAL_NVIC_DisableIRQ(I2C1_EV_IRQn);
+    HAL_NVIC_DisableIRQ(I2C1_ER_IRQn);
 
-    /* Step 2: Sample rate = 125 Hz (sufficient for brake light decision). */
-    data = 0x07;
-    HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_REG_SMPLRT_DIV,
-                      I2C_MEMADD_SIZE_8BIT, &data, 1, 100);
+    data   = 0x00;
+    status = HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_REG_PWR_MGMT_1,
+                                I2C_MEMADD_SIZE_8BIT, &data, 1, 100);
 
-    /* Step 3: Accelerometer full-scale = ±2g. */
-    data = MPU6050_ACCEL_RANGE_2G;
-    HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_REG_ACCEL_CONFIG,
-                      I2C_MEMADD_SIZE_8BIT, &data, 1, 100);
+    if (status == HAL_OK)
+    {
+        data   = 0x07;
+        status = HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_REG_SMPLRT_DIV,
+                                    I2C_MEMADD_SIZE_8BIT, &data, 1, 100);
+    }
+
+    if (status == HAL_OK)
+    {
+        data   = MPU6050_ACCEL_RANGE_2G;
+        status = HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_REG_ACCEL_CONFIG,
+                                    I2C_MEMADD_SIZE_8BIT, &data, 1, 100);
+    }
+
+    HAL_NVIC_EnableIRQ(I2C1_EV_IRQn);
+    HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+
+    if (status != HAL_OK)
+    {
+        /* Clean up the bus so DMA reads can start cleanly on next attempt. */
+        I2C_BusRecovery();
+        return 0;
+    }
+    return 1;
 }
 
 /* ============================================================================
@@ -227,7 +266,7 @@ void Process_APPS_Safety_Logic(void)
              * detect apps_fault_active and pull DRIVE_ENABLE LOW immediately.
              */
             vcu_data.apps_fault_active = 1;
-            HAL_GPIO_WritePin(FAULT_LED_GPIO_Port, FAULT_LED_Pin, GPIO_PIN_SET);
+            //HAL_GPIO_WritePin(FAULT_LED_GPIO_Port, FAULT_LED_Pin, GPIO_PIN_SET);
             return;
         }
         /* else: within grace period – allow torque to continue. */
@@ -237,7 +276,7 @@ void Process_APPS_Safety_Logic(void)
         /* Deviation back within 10 % – clear fault. */
         conflict_detected          = 0;
         vcu_data.apps_fault_active = 0;
-        HAL_GPIO_WritePin(FAULT_LED_GPIO_Port, FAULT_LED_Pin, GPIO_PIN_RESET);
+        //HAL_GPIO_WritePin(FAULT_LED_GPIO_Port, FAULT_LED_Pin, GPIO_PIN_RESET);
     }
 
     /* ================================================================
@@ -369,155 +408,176 @@ void vBrakeLightTask(void *argument)
     static float    y_offset      = 0.0f;
     static uint8_t  is_calibrated = 0;
     static uint16_t cal_counter   = 0;
+    static uint8_t  imu_ok        = 0;
+    static uint8_t  imu_retry_ctr = 0;
+
+    /* Attempt MPU-6050 init now that the scheduler is running.
+     * If the MPU is absent this returns 0 and the bus is left clean.
+     * Everything except IMU-based regen detection continues regardless. */
+    imu_ok = MPU6050_TryInit();
+    vcu_data.imu_available = imu_ok;
 
     for (;;)
     {
-        /*
-         * Trigger a DMA-backed I2C read of 14 bytes starting at ACCEL_XOUT_H.
-         * The 14-byte block covers all three accelerometer axes + temp + gyro.
-         * HAL_I2C_MemRxCpltCallback (main.c) will notify this task via
-         * vTaskNotifyGiveFromISR when the transfer completes.
-         */
-        if (HAL_I2C_Mem_Read_DMA(&hi2c1, MPU6050_ADDR,
-                                  MPU6050_REG_ACCEL_XOUT_H,
-                                  I2C_MEMADD_SIZE_8BIT,
-                                  dma_buffer, 14) == HAL_OK)
+        /* ================================================================
+         * A. ALWAYS: snapshot ADC and run safety checks.
+         *
+         *    These run unconditionally every 10 ms regardless of IMU
+         *    state. Separating them from the I2C path is the key fix:
+         *    a missing or faulted MPU-6050 must never block APPS
+         *    plausibility checking or hydraulic brake detection.
+         * ================================================================ */
+        vcu_data.adc_raw_apps1    = adc_dma_buffer[0];
+        vcu_data.adc_raw_apps2    = adc_dma_buffer[1];
+        vcu_data.adc_raw_pressure = adc_dma_buffer[2];
+
+        Process_APPS_Safety_Logic();
+
+        /* ================================================================
+         * B. OPTIONAL: MPU-6050 DMA read (skipped when IMU absent/faulted).
+         *
+         *    If the MPU is present, trigger a 14-byte DMA-backed I2C read.
+         *    HAL_I2C_MemRxCpltCallback (main.c) notifies this task via
+         *    vTaskNotifyGiveFromISR when the transfer completes.
+         *    A 20 ms timeout covers one full 10 ms loop overrun before
+         *    declaring the bus faulted.
+         * ================================================================ */
+        if (imu_ok)
         {
-            /* Wait for DMA completion (20 ms timeout → bus error handling). */
-            if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)) == pdTRUE)
+            if (HAL_I2C_Mem_Read_DMA(&hi2c1, MPU6050_ADDR,
+                                      MPU6050_REG_ACCEL_XOUT_H,
+                                      I2C_MEMADD_SIZE_8BIT,
+                                      dma_buffer, 14) == HAL_OK)
             {
-                /* --------------------------------------------------------
-                 * A. SNAPSHOT ADC DMA buffer.
-                 *    adc_dma_buffer is written continuously by ADC DMA.
-                 *    Snapshot here so all three values are from same cycle.
-                 * ------------------------------------------------------- */
-                vcu_data.adc_raw_apps1    = adc_dma_buffer[0];
-                vcu_data.adc_raw_apps2    = adc_dma_buffer[1];
-                vcu_data.adc_raw_pressure = adc_dma_buffer[2];
-
-                /* --------------------------------------------------------
-                 * B. APPS + BRAKE PLAUSIBILITY SAFETY CHECKS
-                 *    Rules: T11.8.5 / T11.8.9 / T11.8.8 / T11.9
-                 *           EV2.3.1 / EV2.3.2
-                 * ------------------------------------------------------- */
-                Process_APPS_Safety_Logic();
-
-                /* --------------------------------------------------------
-                 * C. IMU DATA EXTRACTION
-                 *    dma_buffer layout (big-endian pairs):
-                 *      [0-1]  ACCEL_XOUT
-                 *      [2-3]  ACCEL_YOUT  ← longitudinal axis (our interest)
-                 *      [4-5]  ACCEL_ZOUT
-                 *      [6-7]  TEMP_OUT
-                 *      [8-15] GYRO_XYZ
-                 * ------------------------------------------------------- */
-                int16_t raw_y        = (int16_t)((dma_buffer[2] << 8) | dma_buffer[3]);
-                vcu_data.accel_y_raw = raw_y;
-                vcu_data.accel_y_g   = (float)raw_y / MPU6050_ACCEL_SENSITIVITY;
-
-                /* --------------------------------------------------------
-                 * D. BOOT CALIBRATION (tare Y-axis offset)
-                 *    Averages 100 samples (~1 s at 10 ms period).
-                 *    Car must be stationary on flat ground.
-                 *    Flash at end = calibration done.
-                 * ------------------------------------------------------- */
-                if (is_calibrated == 0)
+                if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)) > 0u)
                 {
-                    y_offset += vcu_data.accel_y_g;
-                    if (++cal_counter >= 100)
+                    /* ------------------------------------------------
+                     * C. IMU DATA EXTRACTION
+                     *    dma_buffer layout (big-endian pairs):
+                     *      [0-1]  ACCEL_XOUT
+                     *      [2-3]  ACCEL_YOUT  ← longitudinal axis
+                     *      [4-5]  ACCEL_ZOUT
+                     *      [6-7]  TEMP_OUT
+                     *      [8-15] GYRO_XYZ
+                     * ----------------------------------------------- */
+                    int16_t raw_y        = (int16_t)((dma_buffer[2] << 8) | dma_buffer[3]);
+                    vcu_data.accel_y_raw = raw_y;
+                    vcu_data.accel_y_g   = (float)raw_y / MPU6050_ACCEL_SENSITIVITY;
+
+                    /* ------------------------------------------------
+                     * D. BOOT CALIBRATION (tare Y-axis offset)
+                     *    Averages 100 samples (~1 s at 10 ms period).
+                     *    Car must be stationary on flat ground.
+                     *    Flash at end = calibration done.
+                     * ----------------------------------------------- */
+                    if (is_calibrated == 0)
                     {
-                        y_offset     /= 100.0f;
-                        is_calibrated = 1;
+                        y_offset += vcu_data.accel_y_g;
+                        if (++cal_counter >= 100)
+                        {
+                            y_offset      /= 100.0f;
+                            is_calibrated  = 1;
 
-                        /* Visual confirmation: 200 ms brake-light flash. */
-                        HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
-                                          BRAKE_LIGHT_Pin, GPIO_PIN_SET);
-                        vTaskDelay(pdMS_TO_TICKS(200));
-                        HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
-                                          BRAKE_LIGHT_Pin, GPIO_PIN_RESET);
+                            /* Visual confirmation: 200 ms brake-light flash. */
+                            HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
+                                              BRAKE_LIGHT_Pin, GPIO_PIN_SET);
+                            vTaskDelay(pdMS_TO_TICKS(200));
+                            HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
+                                              BRAKE_LIGHT_Pin, GPIO_PIN_RESET);
+                        }
                     }
-                    vTaskDelay(pdMS_TO_TICKS(10));
-                    continue; /* Skip brake-light logic until calibrated. */
-                }
-
-                /* --------------------------------------------------------
-                 * E. APPLY TARE & LOW-PASS FILTER
-                 *    Remove steady-state bias then smooth with IIR filter.
-                 *    alpha = 0.1 → ~1.6 Hz cutoff (heavy smoothing).
-                 *    deceleration_g = |filtered_y| (always positive).
-                 * ------------------------------------------------------- */
-                float corrected_y = vcu_data.accel_y_g - y_offset;
-                vcu_data.accel_y_filtered =
-                    (ACCEL_FILTER_ALPHA * corrected_y) +
-                    ((1.0f - ACCEL_FILTER_ALPHA) * vcu_data.accel_y_filtered);
-                vcu_data.deceleration_g = fabsf(vcu_data.accel_y_filtered);
-
-                /* --------------------------------------------------------
-                 * F. BRAKE LIGHT DECISION  (Rule T6.3.1)
-                 *
-                 *  T6.3.1 requires illumination for any of:
-                 *    (a) Hydraulic brake actuated.
-                 *    (b) Regen braking actuated per T6.1.10.
-                 *    (c) Regen on accelerator release with decel >1 m/s²
-                 *        ±0.3 m/s² (0.071 g to 0.133 g; nominal 0.102 g).
-                 *
-                 *  Conditions (b) and (c) are both detected via IMU here:
-                 *  the VCU cannot directly observe the DTI's regen command,
-                 *  so it infers regen from measured deceleration while the
-                 *  throttle is at idle (APPS below APPS_DEADZONE_PERCENT).
-                 *
-                 *  Hysteresis of 0.02 g prevents rapid flickering near
-                 *  the threshold.
-                 *
-                 *  Priority: hydraulic check first (immediate physical input).
-                 *  Regen/decel check second (derived from IMU).
-                 * ------------------------------------------------------- */
-                uint8_t hydraulic_active =
-                    (vcu_data.adc_raw_pressure > HYDRAULIC_PRESS_THRESHOLD);
-
-                /*
-                 * Regen brake light condition:
-                 *   - Driver is not pressing throttle (both APPS below deadzone)
-                 *   - Measured deceleration exceeds 1.0 m/s² threshold
-                 * The VCU does not command regen; it only detects that the car
-                 * is decelerating without throttle input and lights the brake light.
-                 */
-                uint8_t regen_active =
-                    (vcu_data.apps_percent < APPS_DEADZONE_PERCENT) &&
-                    (vcu_data.deceleration_g > BRAKE_DECEL_THRESHOLD_G);
-
-                if (hydraulic_active)
-                {
-                    HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
-                                      BRAKE_LIGHT_Pin, GPIO_PIN_SET);
-                    vcu_data.brake_light_active = 1;
-                    strcpy((char *)vcu_data.trigger_source, "HYDRAULIC");
-                }
-                else if (regen_active)
-                {
-                    HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
-                                      BRAKE_LIGHT_Pin, GPIO_PIN_SET);
-                    vcu_data.brake_light_active = 1;
-                    strcpy((char *)vcu_data.trigger_source, "REGEN_DECEL");
+                    else
+                    {
+                        /* ------------------------------------------------
+                         * E. APPLY TARE & LOW-PASS FILTER
+                         *    alpha = 0.1 → ~1.6 Hz cutoff (heavy smoothing).
+                         *    deceleration_g = |filtered_y| (always positive).
+                         * ----------------------------------------------- */
+                        float corrected_y = vcu_data.accel_y_g - y_offset;
+                        vcu_data.accel_y_filtered =
+                            (ACCEL_FILTER_ALPHA * corrected_y) +
+                            ((1.0f - ACCEL_FILTER_ALPHA) * vcu_data.accel_y_filtered);
+                        vcu_data.deceleration_g = fabsf(vcu_data.accel_y_filtered);
+                    }
                 }
                 else
                 {
-                    HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
-                                      BRAKE_LIGHT_Pin, GPIO_PIN_RESET);
-                    vcu_data.brake_light_active = 0;
-                    strcpy((char *)vcu_data.trigger_source, "NONE");
+                    /* DMA timeout – MPU stopped responding.
+                     * Full DeInit+Init cycles the peripheral clock and
+                     * clears any stuck BUSY flag (STM32F103 errata). */
+                    imu_ok = 0;
+                    vcu_data.imu_available = 0;
+                    I2C_BusRecovery();
+                    /* Discard any stale notification that may have arrived
+                     * during recovery. */
+                    ulTaskNotifyTake(pdTRUE, 0);
                 }
             }
             else
             {
-                /* DMA did not complete within 20 ms → reset I2C peripheral. */
-                HAL_I2C_Init(&hi2c1);
+                /* HAL rejected the DMA start – bus or state fault. */
+                imu_ok = 0;
+                vcu_data.imu_available = 0;
+                I2C_BusRecovery();
             }
         }
         else
         {
-            /* HAL_I2C_Mem_Read_DMA returned error → bus fault, reset. */
-            HAL_I2C_Init(&hi2c1);
+            /* ----------------------------------------------------------------
+             * IMU is absent or faulted.  Retry MPU init every ~500 ms so the
+             * system recovers automatically if the sensor is reconnected.
+             * ---------------------------------------------------------------- */
+            if (++imu_retry_ctr >= 50u)   /* 50 × 10 ms = 500 ms */
+            {
+                imu_retry_ctr = 0;
+                if (MPU6050_TryInit())
+                {
+                    imu_ok = 1;
+                    vcu_data.imu_available = 1;
+                    /* Reset calibration so the new sensor gets a fresh tare. */
+                    is_calibrated = 0;
+                    cal_counter   = 0;
+                    y_offset      = 0.0f;
+                }
+            }
+        }
+
+        /* ================================================================
+         * F. BRAKE LIGHT DECISION  (Rule T6.3.1)
+         *
+         *  Hydraulic detection always works (independent of IMU).
+         *  Regen/decel detection requires a calibrated IMU.
+         *
+         *  T6.3.1 requires illumination for any of:
+         *    (a) Hydraulic brake actuated.
+         *    (b) Regen braking actuated per T6.1.10.
+         *    (c) Regen on accelerator release with decel >1 m/s²
+         *        ±0.3 m/s² (0.071 g to 0.133 g; nominal 0.102 g).
+         *  Conditions (b) and (c) are inferred from IMU deceleration
+         *  while throttle is at idle (APPS below APPS_DEADZONE_PERCENT).
+         * ================================================================ */
+        uint8_t hydraulic_active =
+            (vcu_data.adc_raw_pressure > HYDRAULIC_PRESS_THRESHOLD);
+
+        uint8_t regen_active =
+            vcu_data.imu_available && is_calibrated &&
+            (vcu_data.apps_percent < APPS_DEADZONE_PERCENT) &&
+            (vcu_data.deceleration_g > BRAKE_DECEL_THRESHOLD_G);
+
+        if (hydraulic_active || regen_active)
+        {
+            HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
+                              BRAKE_LIGHT_Pin, GPIO_PIN_SET);
+            vcu_data.brake_light_active = 1;
+            strcpy((char *)vcu_data.trigger_source,
+                   hydraulic_active ? "HYDRAULIC" : "REGEN_DECEL");
+        }
+        else
+        {
+            HAL_GPIO_WritePin(BRAKE_LIGHT_GPIO_Port,
+                              BRAKE_LIGHT_Pin, GPIO_PIN_RESET);
+            vcu_data.brake_light_active = 0;
+            strcpy((char *)vcu_data.trigger_source, "NONE");
         }
 
         /* 10 ms loop rate = 100 Hz. Sufficient for brake-light control. */
@@ -573,7 +633,7 @@ void vR2DLogicTask(void *argument)
      * Set to 1 for an active DC buzzer (most common in FSUK builds).
      * Set to 0 if using a passive piezo that requires a PWM tone.
      */
-    vcu_data.buzzer_is_dc_mode = 1;
+    vcu_data.testing_buzzer = BUZZER_TESTING; // change in vcu_saftey.h
 
     /* -----------------------------------------------------------------------
      * SAFE STATE ON STARTUP
@@ -585,7 +645,7 @@ void vR2DLogicTask(void *argument)
     vcu_data.ready_to_drive_active = 0;
 
     /* Buzzer must be silent on startup. */
-    __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, 0);
+    __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, 0);
 
     for (;;)
     {
@@ -686,17 +746,19 @@ void vR2DLogicTask(void *argument)
                  *   72 MHz / (PSC+1=72) = 1 MHz tick
                  *   ARR = 500 → PWM frequency = 1 MHz / 500 = 2 kHz
                  * --------------------------------------------------------- */
-                __HAL_TIM_SET_AUTORELOAD(&htim3, RTD_BUZZER_PWM_PERIOD);
+            	HAL_GPIO_WritePin(SPEAKER_SDZ_GPIO_Port, SPEAKER_SDZ_Pin, RESET);
+            	vTaskDelay(pdMS_TO_TICKS(5));
+                __HAL_TIM_SET_AUTORELOAD(&htim3, RTD_SPEAKER_PWM_PERIOD);
 
                 uint32_t duty;
-                if (vcu_data.buzzer_is_dc_mode)
+                if (vcu_data.testing_buzzer)
                 {
                     /*
                      * Active buzzer: saturate output HIGH.
                      * Setting CCR > ARR forces output permanently HIGH
                      * (100% duty) so the active buzzer's internal osc runs.
                      */
-                    duty = RTD_BUZZER_PWM_PERIOD + 1;
+                    duty = RTD_SPEAKER_PWM_PERIOD + 1;
                 }
                 else
                 {
@@ -705,9 +767,9 @@ void vR2DLogicTask(void *argument)
                      * This generates maximum acoustic output from a piezo
                      * resonator at its rated frequency (here 2 kHz).
                      */
-                    duty = RTD_BUZZER_PWM_PERIOD / 2;
+                    duty = RTD_SPEAKER_PWM_PERIOD / 2;
                 }
-                __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, duty);
+                __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, duty);
 
                 /*
                  * Block this task for exactly RTD_SOUND_DURATION_MS.
@@ -719,7 +781,8 @@ void vR2DLogicTask(void *argument)
                 vTaskDelay(pdMS_TO_TICKS(RTD_SOUND_DURATION_MS));
 
                 /* Silence buzzer before enabling inverter. */
-                __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, 0);
+                __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, 0);
+                HAL_GPIO_WritePin(SPEAKER_SDZ_GPIO_Port, SPEAKER_SDZ_Pin, SET);
 
                 /* -----------------------------------------------------------
                  * ENABLE INVERTER

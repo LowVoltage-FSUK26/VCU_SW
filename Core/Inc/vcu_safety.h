@@ -144,7 +144,12 @@ extern "C" {
  * TIM3 clock: 72 MHz / (PSC+1 = 72) = 1 MHz tick.
  * 2 kHz → ARR = 1 000 000 / 2000 = 500 ticks.
  */
-#define RTD_BUZZER_PWM_PERIOD  500U
+#define RTD_SPEAKER_PWM_PERIOD  500U
+
+/**
+ * Buzzer testing mode
+ */
+#define BUZZER_TESTING 			0
 
 /* ============================================================================
  * MPU-6050 CONSTANTS
@@ -175,6 +180,7 @@ typedef struct {
     float    apps_percent;           /**< Average of both sensors [%].       */
 
     /* --- IMU (MPU-6050 Y-axis) ------------------------------------------ */
+    uint8_t  imu_available;          /**< 1 = MPU-6050 responding, 0 = absent/fault. */
     int16_t  accel_y_raw;            /**< Raw 16-bit ADC reading.            */
     float    accel_y_g;              /**< Converted to g.                    */
     float    accel_y_filtered;       /**< Low-pass filtered [g].             */
@@ -189,7 +195,7 @@ typedef struct {
     /* --- R2D state ------------------------------------------------------- */
     uint8_t  ready_to_drive_active; /**< 0 = standby, 1 = drive enabled.   */
     uint8_t  rtd_button_state;      /**< Raw button reading (1 = pressed).  */
-    uint8_t  buzzer_is_dc_mode;     /**< 0 = passive piezo, 1 = active DC. */
+    uint8_t  testing_buzzer;     /**< 0 = passive piezo, 1 = active DC. */
 
     /**
      * Rule EV4.11.8 – Shutdown Circuit state.
@@ -217,12 +223,6 @@ extern TaskHandle_t      xBrakeTaskHandle;    /**< For ISR → task notify.    *
 /* ============================================================================
  * PUBLIC FUNCTION PROTOTYPES
  * ========================================================================= */
-
-/**
- * @brief  Initialise MPU-6050 accelerometer over I2C (blocking, at boot only).
- * @note   Call from main() before vTaskStartScheduler().
- */
-void MPU6050_Init(void);
 
 /**
  * @brief  APPS dual-sensor plausibility check + brake plausibility check.

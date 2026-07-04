@@ -101,11 +101,15 @@ extern "C" {
  *  The VCU does not send torque commands — the DTI controls its own output. */
 #define APPS_DEADZONE_PERCENT           5.0f
 
-/* --- APPS ADC calibration (tune to hardware) ----------------------------- */
-#define APPS1_MIN_ADC   0
-#define APPS1_MAX_ADC   4000
-#define APPS2_MIN_ADC   0
-#define APPS2_MAX_ADC   4000
+/* --- APPS ADC calibration (tune to hardware) -----------------------------
+ * Measured via bench injection at the PCB connector, 2026-07-04:
+ *   APPS1: 1.67V (0% deadband) -> 2000 counts, 2.72V (100% deadband) -> 3300
+ *   APPS2: 2.54V->1.69V (0% deadband) -> 2040, 4.06V->2.71V (100%) -> 3333
+ * ------------------------------------------------------------------------- */
+#define APPS1_MIN_ADC   2000
+#define APPS1_MAX_ADC   3300
+#define APPS2_MIN_ADC   2040
+#define APPS2_MAX_ADC   3333
 
 /* --- R2D / SAFETY PIN MAPPING --------------------------------------------
  *

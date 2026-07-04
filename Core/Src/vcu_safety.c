@@ -190,7 +190,11 @@ void Process_APPS_Safety_Logic(void)
      * STEP 1 – MAP RAW ADC TO NORMALISED 0.0 – 1.0
      *
      * APPS1: direct characteristic – more pedal = higher ADC count.
-     * APPS2: inverse characteristic – more pedal = lower ADC count.
+     * APPS2: intended to be inverse characteristic (see rationale above),
+     *        but the current harness has APPS2 wired direct as well
+     *        (more pedal = higher ADC count, confirmed by bench injection).
+     *        val2 is therefore computed directly, NOT inverted, until the
+     *        harness is rewired to match the inverse-wiring rationale above.
      *
      * Both are clamped to [0, 1] to handle out-of-range ADC values
      * (e.g. sensor supply failure or broken wire).
@@ -201,8 +205,8 @@ void Process_APPS_Safety_Logic(void)
     float val1 = (raw1 - (float)APPS1_MIN_ADC) /
                  (float)(APPS1_MAX_ADC - APPS1_MIN_ADC);
 
-    float val2 = 1.0f - ((raw2 - (float)APPS2_MIN_ADC) /
-                         (float)(APPS2_MAX_ADC - APPS2_MIN_ADC));
+    float val2 = (raw2 - (float)APPS2_MIN_ADC) /
+                 (float)(APPS2_MAX_ADC - APPS2_MIN_ADC);
 
     /* Clamp both channels. */
     if (val1 < 0.0f) val1 = 0.0f;

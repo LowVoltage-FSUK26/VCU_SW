@@ -198,7 +198,6 @@ int main(void)
 
   /* ADC DMA continuous scan: APPS1, APPS2, brake pressure → adc_dma_buffer. */
   HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_dma_buffer, 3);
-  HAL_GPIO_WritePin(PWR_ON_GPIO_Port, PWR_ON_Pin, SET);
 
   /* ==========================================================================
    * 4. START SCHEDULER (never returns)
@@ -574,8 +573,8 @@ static void MX_DMA_Init(void)
 static void MX_GPIO_Init(void)
 {
   GPIO_InitTypeDef GPIO_InitStruct = {0};
-  /* USER CODE BEGIN MX_GPIO_Init_1 */
-  /* USER CODE END MX_GPIO_Init_1 */
+/* USER CODE BEGIN MX_GPIO_Init_1 */
+/* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOC_CLK_ENABLE();
@@ -584,16 +583,17 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOC, CAN_HEART_LED_Pin|PWR_ON_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOC, SYSTEM_STATUS_LED_Pin|APPS_FAULT_LED_Pin|BRAKE_FAULT_LED_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(SPEAKER_SDZ_GPIO_Port, SPEAKER_SDZ_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, FAN_BATTERY_Pin|FAN_MOTOR_Pin|BRAKE_LIGHT_Pin|DRIVE_ENABLE_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, FAN_BATTERY_Pin|FAN_MOTOR_Pin|BRAKE_LIGHT_Pin|DRIVE_ENABLE_Pin
+                          |PUMP_RL_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pins : CAN_HEART_LED_Pin PWR_ON_Pin */
-  GPIO_InitStruct.Pin = CAN_HEART_LED_Pin|PWR_ON_Pin;
+  /*Configure GPIO pins : SYSTEM_STATUS_LED_Pin APPS_FAULT_LED_Pin BRAKE_FAULT_LED_Pin */
+  GPIO_InitStruct.Pin = SYSTEM_STATUS_LED_Pin|APPS_FAULT_LED_Pin|BRAKE_FAULT_LED_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -612,8 +612,10 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(SPEAKER_SDZ_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : FAN_BATTERY_Pin FAN_MOTOR_Pin BRAKE_LIGHT_Pin DRIVE_ENABLE_Pin */
-  GPIO_InitStruct.Pin = FAN_BATTERY_Pin|FAN_MOTOR_Pin|BRAKE_LIGHT_Pin|DRIVE_ENABLE_Pin;
+  /*Configure GPIO pins : FAN_BATTERY_Pin FAN_MOTOR_Pin BRAKE_LIGHT_Pin DRIVE_ENABLE_Pin
+                           PUMP_RL_Pin */
+  GPIO_InitStruct.Pin = FAN_BATTERY_Pin|FAN_MOTOR_Pin|BRAKE_LIGHT_Pin|DRIVE_ENABLE_Pin
+                          |PUMP_RL_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -631,8 +633,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
   HAL_GPIO_Init(RTD_BUTTON_GPIO_Port, &GPIO_InitStruct);
 
-  /* USER CODE BEGIN MX_GPIO_Init_2 */
-  /* USER CODE END MX_GPIO_Init_2 */
+/* USER CODE BEGIN MX_GPIO_Init_2 */
+/* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
@@ -731,8 +733,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   /* USER CODE BEGIN Callback 0 */
 
   /* USER CODE END Callback 0 */
-  if (htim->Instance == TIM1)
-  {
+  if (htim->Instance == TIM1) {
     HAL_IncTick();
   }
   /* USER CODE BEGIN Callback 1 */
@@ -751,7 +752,8 @@ void Error_Handler(void)
   while (1) {}
   /* USER CODE END Error_Handler_Debug */
 }
-#ifdef USE_FULL_ASSERT
+
+#ifdef  USE_FULL_ASSERT
 /**
   * @brief  Reports the name of the source file and the source line number
   *         where the assert_param error has occurred.

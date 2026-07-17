@@ -101,6 +101,13 @@ extern "C" {
  *  The VCU does not send torque commands — the DTI controls its own output. */
 #define APPS_DEADZONE_PERCENT           5.0f
 
+/** Cooling outputs (FAN_BATTERY, FAN_MOTOR, PUMP_RL) default state.
+ *  1 = always-on placeholder until temperature-based control is implemented.
+ *  Runtime state lives in vcu_data.*_enable (see VcuSensorData_t) so each
+ *  output can be forced on/off live via a Live Expressions/watch view without
+ *  reflashing — set the corresponding *_enable field to 0 to force it off.  */
+#define COOLING_DEFAULT_ENABLE          1U
+
 /* --- APPS ADC calibration (tune to hardware) -----------------------------
  * Measured via bench injection at the PCB connector, 2026-07-04:
  *   APPS1: 1.67V (0% deadband) -> 2000 counts, 2.72V (100% deadband) -> 3300
@@ -208,6 +215,21 @@ typedef struct {
      * Exposed here for live-watch debugging and future telemetry broadcast.
      */
     uint8_t  shutdown_circuit_open;
+
+    /* --- Cooling outputs (FAN_BATTERY, FAN_MOTOR, PUMP_RL) ----------------
+     * *_enable: manual on/off switch. Defaults to COOLING_DEFAULT_ENABLE (on)
+     *           at boot. Edit live via a Live Expressions/watch view (write
+     *           0 to force an output off, 1 to re-enable) — no reflash needed.
+     * *_active: mirrors the GPIO state actually being driven each cycle, so
+     *           the two can be watched side by side once temperature-based
+     *           control replaces the always-on placeholder.
+     * --------------------------------------------------------------------- */
+    uint8_t  fan_battery_enable;
+    uint8_t  fan_motor_enable;
+    uint8_t  pump_rl_enable;
+    uint8_t  fan_battery_active;
+    uint8_t  fan_motor_active;
+    uint8_t  pump_rl_active;
 
 } VcuSensorData_t;
 

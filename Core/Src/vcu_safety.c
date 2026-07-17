@@ -421,6 +421,12 @@ void vBrakeLightTask(void *argument)
     imu_ok = MPU6050_TryInit();
     vcu_data.imu_available = imu_ok;
 
+    /* Cooling outputs default to always-on. Toggle *_enable to 0 live via a
+     * Live Expressions/watch view to force an output off without reflashing. */
+    vcu_data.fan_battery_enable = COOLING_DEFAULT_ENABLE;
+    vcu_data.fan_motor_enable   = COOLING_DEFAULT_ENABLE;
+    vcu_data.pump_rl_enable     = COOLING_DEFAULT_ENABLE;
+
     for (;;)
     {
         /* ================================================================
@@ -582,6 +588,76 @@ void vBrakeLightTask(void *argument)
                               BRAKE_LIGHT_Pin, GPIO_PIN_RESET);
             vcu_data.brake_light_active = 0;
             strcpy((char *)vcu_data.trigger_source, "NONE");
+        }
+
+        /* ================================================================
+         * G. COOLING OUTPUTS (FAN_BATTERY / FAN_MOTOR / PUMP_RL)
+         *
+         *  Always-on placeholder (no temperature control yet). Each output
+         *  is gated only by its *_enable flag so it can be forced off live
+         *  via a Live Expressions/watch view for bench testing without a
+         *  reflash. *_active mirrors the actual GPIO state being driven.
+         * ================================================================ */
+        HAL_GPIO_WritePin(FAN_BATTERY_GPIO_Port, FAN_BATTERY_Pin,
+                           vcu_data.fan_battery_enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        vcu_data.fan_battery_active = vcu_data.fan_battery_enable;
+
+        HAL_GPIO_WritePin(FAN_MOTOR_GPIO_Port, FAN_MOTOR_Pin,
+                           vcu_data.fan_motor_enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        vcu_data.fan_motor_active = vcu_data.fan_motor_enable;
+
+        HAL_GPIO_WritePin(PUMP_RL_GPIO_Port, PUMP_RL_Pin,
+                           vcu_data.pump_rl_enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        vcu_data.pump_rl_active = vcu_data.pump_rl_enable;
+
+        /* ================================================================
+         * H. INDICATOR LEDs (PC13/14/15) — no debugger needed to read state.
+         *
+         *  APPS_FAULT_LED / BRAKE_FAULT_LED: direct mirrors of their fault
+         *  flags, solid while active.
+         *
+         *  SYSTEM_STATUS_LED: single-LED status code —
+         *    - Fast blink (~2.5 Hz) : a safety fault is active (APPS fault,
+         *                            brake plausibility latch, or SDC open) —
+         *                            DRIVE_ENABLE is being held/forced low.
+         *    - Solid ON            : R2D active (driving), no fault.
+         *    - Slow heartbeat (~0.5 Hz): firmware alive, standby, no fault.
+         * ================================================================ */
+        HAL_GPIO_WritePin(APPS_FAULT_LED_GPIO_Port, APPS_FAULT_LED_Pin,
+                           vcu_data.apps_fault_active ? GPIO_PIN_SET : GPIO_PIN_RESET);
+
+        HAL_GPIO_WritePin(BRAKE_FAULT_LED_GPIO_Port, BRAKE_FAULT_LED_Pin,
+                           vcu_data.brake_plausibility_active ? GPIO_PIN_SET : GPIO_PIN_RESET);
+
+        {
+            static uint16_t status_led_counter = 0;
+            uint8_t any_fault = vcu_data.apps_fault_active ||
+                                 vcu_data.brake_plausibility_active ||
+                                 vcu_data.shutdown_circuit_open;
+
+            status_led_counter++;
+
+            if (any_fault)
+            {
+                /* Fast blink: toggle every 20 loop iterations (10 ms each) = 2.5 Hz. */
+                if ((status_led_counter % 20u) == 0u)
+                {
+                    HAL_GPIO_TogglePin(SYSTEM_STATUS_LED_GPIO_Port, SYSTEM_STATUS_LED_Pin);
+                }
+            }
+            else if (vcu_data.ready_to_drive_active)
+            {
+                HAL_GPIO_WritePin(SYSTEM_STATUS_LED_GPIO_Port,
+                                   SYSTEM_STATUS_LED_Pin, GPIO_PIN_SET);
+            }
+            else
+            {
+                /* Slow heartbeat: toggle every 100 loop iterations (10 ms each) = 0.5 Hz. */
+                if ((status_led_counter % 100u) == 0u)
+                {
+                    HAL_GPIO_TogglePin(SYSTEM_STATUS_LED_GPIO_Port, SYSTEM_STATUS_LED_Pin);
+                }
+            }
         }
 
         /* 10 ms loop rate = 100 Hz. Sufficient for brake-light control. */

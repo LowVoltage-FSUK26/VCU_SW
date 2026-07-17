@@ -59,10 +59,12 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define CAN_HEART_LED_Pin GPIO_PIN_13
-#define CAN_HEART_LED_GPIO_Port GPIOC
-#define PWR_ON_Pin GPIO_PIN_14
-#define PWR_ON_GPIO_Port GPIOC
+#define SYSTEM_STATUS_LED_Pin GPIO_PIN_13
+#define SYSTEM_STATUS_LED_GPIO_Port GPIOC
+#define APPS_FAULT_LED_Pin GPIO_PIN_14
+#define APPS_FAULT_LED_GPIO_Port GPIOC
+#define BRAKE_FAULT_LED_Pin GPIO_PIN_15
+#define BRAKE_FAULT_LED_GPIO_Port GPIOC
 #define BRAKE_PRESSURE_Pin GPIO_PIN_1
 #define BRAKE_PRESSURE_GPIO_Port GPIOA
 #define APPS2_ADC_Pin GPIO_PIN_2
@@ -87,6 +89,8 @@ void Error_Handler(void);
 #define SDC_SENSE_GPIO_Port GPIOB
 #define RTD_BUTTON_Pin GPIO_PIN_14
 #define RTD_BUTTON_GPIO_Port GPIOB
+#define PUMP_RL_Pin GPIO_PIN_15
+#define PUMP_RL_GPIO_Port GPIOB
 #define IMD_PWM_IN_T2C1_Pin GPIO_PIN_15
 #define IMD_PWM_IN_T2C1_GPIO_Port GPIOA
 

@@ -35,8 +35,6 @@ volatile DtiData_t dti_data = {0};
  *
  * Design notes:
  *   - portMAX_DELAY: task sleeps with zero CPU cost when the bus is idle.
- *   - The LED toggle on PC13 gives a visual heartbeat that CAN frames are
- *     being received without a scope or debugger attached.
  *   - All fields are written atomically (32-bit aligned writes on Cortex-M3
  *     are single-cycle bus transactions; no mutex needed for read-only consumers
  *     that tolerate one frame of latency).
@@ -50,9 +48,6 @@ void vCanDecodeTask(void *pvParameters)
         /* Block here until a message arrives; releases CPU to other tasks. */
         if (xQueueReceive(xCanRxQueue, &rxMsg, portMAX_DELAY) == pdTRUE)
         {
-            /* Visual heartbeat on onboard LED (PC13, active-LOW on Blue Pill). */
-            HAL_GPIO_TogglePin(CAN_HEART_LED_GPIO_Port, CAN_HEART_LED_Pin);
-
             /*
              * DTI packet type = upper 6 bits of the 11-bit Standard ID.
              * Lower 5 bits = node address; default node = 0, so:
